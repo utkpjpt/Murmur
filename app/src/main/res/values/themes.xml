@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Murmur" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF14141A</item>
+    </style>
+
+    <style name="Theme.Murmur.Capture" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#CC14141A</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowShowWallpaper">false</item>
+    </style>
+</resources>

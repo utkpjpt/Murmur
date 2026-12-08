@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_dark"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingBottom="6dp">
+
+        <TextView
+            android:id="@+id/widget_checklist_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Checklist"
+            android:textColor="#FFFAF7F2"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/widget_checklist_mic"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/widget_orb_ember"
+            android:contentDescription="Record voice note"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_mic_notification" />
+    </LinearLayout>
+
+    <ListView
+        android:id="@+id/widget_checklist_list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:divider="@null"
+        android:dividerHeight="0dp" />
+
+    <TextView
+        android:id="@+id/widget_checklist_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="Speak a list to pin tasks here"
+        android:textColor="#FF9090A0"
+        android:textSize="12sp" />
+</LinearLayout>

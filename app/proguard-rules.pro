@@ -1,0 +1,8 @@
+-keepattributes *Annotation*,InnerClasses
+-dontnote kotlinx.serialization.SerializationKt
+-keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
+-keepclasseswithmembers class kotlinx.serialization.json.** { kotlinx.serialization.KSerializer serializer(...); }
+-keep,includedescriptorclasses class com.example.murmur.**$$serializer { *; }
+-keepclassmembers class com.example.murmur.** { *** Companion; }
+-keep class * extends androidx.room.RoomDatabase
+-keep class com.example.murmur.widget.** { *; }
