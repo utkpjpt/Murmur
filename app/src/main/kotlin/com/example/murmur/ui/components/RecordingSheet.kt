@@ -1,12 +1,16 @@
 package com.example.murmur.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,14 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,13 +47,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.murmur.capture.CapturePhase
 import com.example.murmur.capture.CaptureUiState
 import com.example.murmur.ui.theme.Ember
+import com.example.murmur.ui.theme.IosMotion
 import com.example.murmur.ui.theme.LiveTranscriptStyle
 import com.example.murmur.ui.theme.Mint
+import com.example.murmur.ui.theme.TabularTimerStyle
+import com.example.murmur.ui.theme.iosPressBounce
 import com.example.murmur.ui.theme.rememberReducedMotion
 import java.util.Locale
 
@@ -66,6 +71,7 @@ fun RecordingSheetContent(
   onManualTranscriptChange: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
   val waveformHistory = remember { mutableStateListOf<Float>() }
   LaunchedEffect(state.rmsLevel, state.phase) {
     if (state.phase == CapturePhase.LISTENING) {
@@ -76,224 +82,290 @@ fun RecordingSheetContent(
     }
   }
 
-  Column(
-    modifier = modifier
-      .fillMaxWidth()
-      .navigationBarsPadding()
-      .padding(horizontal = 20.dp, vertical = 16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp),
-  ) {
-    // Top status bar: listening badge + timer + lock indicator
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Box(
-          modifier = Modifier
-            .size(10.dp)
-            .clip(CircleShape)
-            .background(
-              when (state.phase) {
-                CapturePhase.LISTENING -> Ember
-                CapturePhase.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
-                CapturePhase.CLEANING_UP -> Mint
-                else -> MaterialTheme.colorScheme.error
-              },
-            ),
-        )
-        Text(
-          text = when (state.phase) {
-            CapturePhase.LISTENING -> if (state.isOnDeviceEngine) "Listening · On-device" else "Listening · Offline"
-            CapturePhase.PAUSED -> "Paused"
-            CapturePhase.CLEANING_UP -> "Cleaning up…"
-            CapturePhase.ERROR -> "Mic unavailable"
-            CapturePhase.IDLE -> "Ready"
-          },
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
+  val sheetAccent by animateColorAsState(
+    targetValue = if (state.phase == CapturePhase.LISTENING) Ember else Mint,
+    animationSpec = IosMotion.standard(),
+    label = "sheet_accent",
+  )
 
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+    tintColor = if (isDark) Color(0xFF1E1E28).copy(alpha = 0.84f) else Color(0xFFFAF7F2).copy(alpha = 0.88f),
+    accentTint = sheetAccent,
+    blurRadius = 24.dp,
+    enableLensRefraction = true,
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 20.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      // iOS grabber pill
+      Box(
+        modifier = Modifier
+          .align(Alignment.CenterHorizontally)
+          .width(38.dp)
+          .height(4.dp)
+          .clip(RoundedCornerShape(999.dp))
+          .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.32f)),
+      )
+
+      // Top status bar: listening badge + live WPM/word counter + timer
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        if (state.isHandsFreeLocked) {
-          Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(999.dp),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(10.dp)
+              .clip(CircleShape)
+              .background(
+                when (state.phase) {
+                  CapturePhase.LISTENING -> Ember
+                  CapturePhase.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
+                  CapturePhase.CLEANING_UP -> Mint
+                  else -> MaterialTheme.colorScheme.error
+                },
+              ),
+          )
+          Text(
+            text = when (state.phase) {
+              CapturePhase.LISTENING -> if (state.isOnDeviceEngine) "Listening · On-device" else "Listening · Stream"
+              CapturePhase.PAUSED -> "Paused"
+              CapturePhase.CLEANING_UP -> "Cleaning up…"
+              CapturePhase.ERROR -> "Mic unavailable"
+              CapturePhase.IDLE -> "Ready"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (state.wordCount > 0) {
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(999.dp),
+              accentTint = Mint,
+              enableBackdropBlur = false,
             ) {
-              Icon(
-                imageVector = MurmurIcons.Lock,
-                contentDescription = "Hands-free locked",
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(12.dp),
-              )
+              val wpmLabel = if (state.wordsPerMinute > 0) "${state.wordCount}w · ${state.wordsPerMinute} wpm" else "${state.wordCount}w"
               Text(
-                text = "Hands-free",
+                text = wpmLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
               )
             }
           }
-        }
 
-        Text(
-          text = formatElapsed(state.elapsedMs),
-          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-          color = MaterialTheme.colorScheme.onSurface,
-        )
-      }
-    }
+          if (state.isHandsFreeLocked) {
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(999.dp),
+              accentTint = Mint,
+              enableBackdropBlur = false,
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = MurmurIcons.Lock,
+                  contentDescription = "Hands-free locked",
+                  tint = Mint,
+                  modifier = Modifier.size(12.dp),
+                )
+                Text(
+                  text = "Locked",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Mint,
+                )
+              }
+            }
+          }
 
-    // Thin live waveform line
-    LiveWaveformBar(
-      samples = waveformHistory,
-      isListening = state.phase == CapturePhase.LISTENING,
-      isCleaningUp = state.phase == CapturePhase.CLEANING_UP,
-    )
-
-    // Large relaxed live transcript (or fallback editable field when speech service is unavailable)
-    val scrollState = rememberScrollState()
-    LaunchedEffect(state.fullLiveTranscript) {
-      scrollState.animateScrollTo(scrollState.maxValue)
-    }
-
-    if (state.phase == CapturePhase.CLEANING_UP) {
-      CleaningUpShimmer(transcript = state.fullLiveTranscript)
-    } else if (!state.recognizerAvailable || state.phase == CapturePhase.ERROR) {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        state.errorMessage?.let { msg ->
           Text(
-            text = msg,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Ember,
-          )
-        }
-        OutlinedTextField(
-          value = state.transcript,
-          onValueChange = onManualTranscriptChange,
-          placeholder = {
-            Text("Speak or type naturally, e.g. \"Groceries: milk, eggs, and remind me tomorrow at 6\"")
-          },
-          modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 120.dp, max = 220.dp),
-          shape = RoundedCornerShape(16.dp),
-        )
-      }
-    } else {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(min = 130.dp, max = 240.dp)
-          .verticalScroll(scrollState),
-      ) {
-        val text = state.fullLiveTranscript
-        if (text.isBlank()) {
-          Text(
-            text = "Speak naturally…\n\"Buy milk, eggs and bread, and remind me Friday at 6\"",
-            style = LiveTranscriptStyle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-          )
-        } else {
-          Text(
-            text = text,
-            style = LiveTranscriptStyle,
+            text = formatElapsed(state.elapsedMs),
+            style = TabularTimerStyle,
             color = MaterialTheme.colorScheme.onSurface,
           )
         }
       }
-      AnimatedVisibility(visible = state.errorMessage != null) {
-        Text(
-          text = state.errorMessage.orEmpty(),
-          style = MaterialTheme.typography.labelMedium,
-          color = Ember,
-        )
-      }
-    }
 
-    // Controls: Discard | Pause/Resume | Lock | Stop & Save Orb
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-      IconButton(
-        onClick = onDiscard,
-        modifier = Modifier.size(48.dp),
-      ) {
-        Icon(
-          imageVector = MurmurIcons.Delete,
-          contentDescription = "Discard recording",
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+      // Live fluid waveform
+      LiveWaveformBar(
+        samples = waveformHistory,
+        isListening = state.phase == CapturePhase.LISTENING,
+        isCleaningUp = state.phase == CapturePhase.CLEANING_UP,
+      )
+
+      // Large relaxed SF Pro live transcript (supports long continuous 240 WPM speech)
+      val scrollState = rememberScrollState()
+      LaunchedEffect(state.fullLiveTranscript) {
+        scrollState.animateScrollTo(scrollState.maxValue)
       }
 
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        if (state.recognizerAvailable && state.phase != CapturePhase.ERROR) {
-          FilledTonalIconButton(
-            onClick = onPauseResume,
-            modifier = Modifier.size(48.dp),
-          ) {
-            Icon(
-              imageVector = if (state.phase == CapturePhase.LISTENING) MurmurIcons.Pause else MurmurIcons.Play,
-              contentDescription = if (state.phase == CapturePhase.LISTENING) "Pause" else "Resume",
+      if (state.phase == CapturePhase.CLEANING_UP) {
+        CleaningUpShimmer(transcript = state.fullLiveTranscript)
+      } else if (!state.recognizerAvailable || state.phase == CapturePhase.ERROR) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          state.errorMessage?.let { msg ->
+            Text(
+              text = msg,
+              style = MaterialTheme.typography.bodyMedium,
+              color = Ember,
             )
           }
-
-          FilledTonalIconButton(
-            onClick = onToggleHandsFreeLock,
-            modifier = Modifier.size(48.dp),
-          ) {
-            Icon(
-              imageVector = MurmurIcons.Lock,
-              contentDescription = "Toggle hands-free lock",
-              tint = if (state.isHandsFreeLocked) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+          OutlinedTextField(
+            value = state.transcript,
+            onValueChange = onManualTranscriptChange,
+            placeholder = {
+              Text("Speak or type naturally, e.g. \"Groceries: milk, eggs, and remind me tomorrow at 6\"")
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 120.dp, max = 240.dp),
+            shape = RoundedCornerShape(18.dp),
+          )
+        }
+      } else {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 140.dp, max = 260.dp)
+            .verticalScroll(scrollState),
+        ) {
+          val text = state.fullLiveTranscript
+          if (text.isBlank()) {
+            Text(
+              text = "Speak naturally…\n\"Buy milk, eggs and bread, and remind me Friday at 6\"",
+              style = LiveTranscriptStyle,
+              color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f),
+            )
+          } else {
+            Text(
+              text = text,
+              style = LiveTranscriptStyle,
+              color = MaterialTheme.colorScheme.onSurface,
             )
           }
         }
+        AnimatedVisibility(
+          visible = state.errorMessage != null,
+          enter = fadeIn(IosMotion.fade()),
+          exit = fadeOut(IosMotion.fade()),
+        ) {
+          Text(
+            text = state.errorMessage.orEmpty(),
+            style = MaterialTheme.typography.labelMedium,
+            color = Ember,
+          )
+        }
       }
 
-      Button(
-        onClick = onStopAndSave,
-        enabled = state.phase != CapturePhase.CLEANING_UP,
-        colors = ButtonDefaults.buttonColors(
-          containerColor = if (state.phase == CapturePhase.LISTENING) Ember else Mint,
-          contentColor = Color.White,
-        ),
-        shape = RoundedCornerShape(999.dp),
-        modifier = Modifier.height(48.dp),
+      // Liquid Glass Controls: Discard | Pause/Resume | Lock | Stop & Save
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Icon(
-          imageVector = MurmurIcons.Check,
-          contentDescription = null,
-          modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text("Save", fontWeight = FontWeight.SemiBold)
-      }
-    }
+        LiquidGlassSurface(
+          shape = CircleShape,
+          enableBackdropBlur = false,
+          modifier = Modifier
+            .size(48.dp)
+            .iosPressBounce(),
+        ) {
+          IconButton(onClick = onDiscard, modifier = Modifier.size(48.dp)) {
+            Icon(
+              imageVector = MurmurIcons.Delete,
+              contentDescription = "Discard recording",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
 
-    if (state.phase == CapturePhase.LISTENING && !state.isHandsFreeLocked) {
-      Text(
-        text = "Tip: Swipe up on the Orb to lock hands-free · Swipe left to cancel",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-      )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          if (state.recognizerAvailable && state.phase != CapturePhase.ERROR) {
+            LiquidGlassSurface(
+              shape = CircleShape,
+              enableBackdropBlur = false,
+              modifier = Modifier
+                .size(48.dp)
+                .iosPressBounce(),
+            ) {
+              IconButton(onClick = onPauseResume, modifier = Modifier.size(48.dp)) {
+                Icon(
+                  imageVector = if (state.phase == CapturePhase.LISTENING) MurmurIcons.Pause else MurmurIcons.Play,
+                  contentDescription = if (state.phase == CapturePhase.LISTENING) "Pause" else "Resume",
+                )
+              }
+            }
+
+            LiquidGlassSurface(
+              shape = CircleShape,
+              accentTint = if (state.isHandsFreeLocked) Mint else MaterialTheme.colorScheme.primary,
+              enableBackdropBlur = false,
+              modifier = Modifier
+                .size(48.dp)
+                .iosPressBounce(),
+            ) {
+              IconButton(onClick = onToggleHandsFreeLock, modifier = Modifier.size(48.dp)) {
+                Icon(
+                  imageVector = MurmurIcons.Lock,
+                  contentDescription = "Toggle hands-free lock",
+                  tint = if (state.isHandsFreeLocked) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+
+        Button(
+          onClick = onStopAndSave,
+          enabled = state.phase != CapturePhase.CLEANING_UP,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = if (state.phase == CapturePhase.LISTENING) Ember else Mint,
+            contentColor = Color.White,
+          ),
+          shape = RoundedCornerShape(999.dp),
+          modifier = Modifier
+            .height(48.dp)
+            .iosPressBounce(),
+        ) {
+          Icon(
+            imageVector = MurmurIcons.Check,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text("Save", fontWeight = FontWeight.SemiBold)
+        }
+      }
+
+      if (state.phase == CapturePhase.LISTENING && !state.isHandsFreeLocked) {
+        Text(
+          text = "Tip: Swipe up on the Orb to lock hands-free · Swipe left to cancel",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+      }
     }
   }
 }
@@ -304,25 +376,34 @@ private fun LiveWaveformBar(
   isListening: Boolean,
   isCleaningUp: Boolean,
 ) {
-  val accent = if (isCleaningUp) Mint else if (isListening) Ember else MaterialTheme.colorScheme.outline
+  val accent by animateColorAsState(
+    targetValue = if (isCleaningUp) Mint else if (isListening) Ember else MaterialTheme.colorScheme.outline,
+    animationSpec = IosMotion.standard(),
+    label = "wave_accent",
+  )
+  val levelScale by animateFloatAsState(
+    targetValue = if (isListening) 1f else 0.35f,
+    animationSpec = IosMotion.standard(),
+    label = "wave_scale",
+  )
   Canvas(
     modifier = Modifier
       .fillMaxWidth()
-      .height(28.dp),
+      .height(30.dp),
   ) {
     val barCount = 48
     val step = size.width / barCount
     val centerY = size.height / 2f
 
     for (i in 0 until barCount) {
-      val sample = samples.getOrNull(i) ?: 0.08f
+      val sample = (samples.getOrNull(i) ?: 0.08f) * levelScale
       val barHalf = (sample * (size.height * 0.45f)).coerceAtLeast(2.dp.toPx())
       val x = i * step + step / 2f
       drawLine(
-        color = accent.copy(alpha = if (i < samples.size) 0.9f else 0.25f),
+        color = accent.copy(alpha = if (i < samples.size) 0.92f else 0.22f),
         start = Offset(x, centerY - barHalf),
         end = Offset(x, centerY + barHalf),
-        strokeWidth = (step * 0.45f).coerceAtLeast(2f),
+        strokeWidth = (step * 0.46f).coerceAtLeast(2f),
         cap = StrokeCap.Round,
       )
     }
@@ -342,7 +423,7 @@ private fun CleaningUpShimmer(transcript: String) {
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .heightIn(min = 130.dp),
+      .heightIn(min = 140.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     Row(

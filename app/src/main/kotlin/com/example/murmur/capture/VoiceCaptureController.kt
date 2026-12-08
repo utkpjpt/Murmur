@@ -16,6 +16,7 @@ import com.example.murmur.domain.model.WordTimestamp
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -52,16 +53,56 @@ data class CaptureUiState(
   val wordTimestamps: List<WordTimestamp> = emptyList(),
 ) {
   val fullLiveTranscript: String
-    get() = listOf(transcript, partialSuffix)
-      .filter { it.isNotBlank() }
-      .joinToString(" ")
+    get() = TranscriptMerger.combineCommittedAndPartial(transcript, partialSuffix)
+
+  val wordCount: Int
+    get() = fullLiveTranscript.trim().split(Regex("""\s+""")).count { it.isNotBlank() }
+
+  val wordsPerMinute: Int
+    get() {
+      if (elapsedMs < 2000L || wordCount == 0) return 0
+      val minutes = elapsedMs / 60_000.0
+      return (wordCount / minutes).toInt().coerceIn(1, 450)
+    }
 }
 
 /**
- * Manages live on-device voice transcription + optional concurrent WAV audio recording.
- * Uses SpeechRecognizer.createOnDeviceSpeechRecognizer on Android 12+ when available,
- * and on Android 13+ pipes AudioRecord PCM directly to both SpeechRecognizer and a local WAV file
- * so audio-linked word playback works without microphone contention.
+ * Pure helper to merge committed transcript segments and partial hypotheses cleanly
+ * without dropping words or duplicating overlaps during rapid 240+ WPM dictation.
+ */
+object TranscriptMerger {
+  fun combineCommittedAndPartial(committed: String, partial: String): String {
+    val c = committed.trim()
+    val p = partial.trim()
+    if (c.isEmpty()) return p
+    if (p.isEmpty()) return c
+
+    // If recognizer re-emits cumulative tail overlapping committed end, deduplicate overlap
+    val cWords = c.split(Regex("""\s+"""))
+    val pWords = p.split(Regex("""\s+"""))
+    val maxOverlap = minOf(cWords.size, pWords.size, 8)
+    for (k in maxOverlap downTo 1) {
+      val tail = cWords.takeLast(k).map { normalizeWord(it) }
+      val head = pWords.take(k).map { normalizeWord(it) }
+      if (tail == head) {
+        val remainder = pWords.drop(k).joinToString(" ")
+        return if (remainder.isEmpty()) c else "$c $remainder"
+      }
+    }
+    return "$c $p"
+  }
+
+  private fun normalizeWord(w: String): String =
+    w.lowercase(Locale.ROOT).trim(',', '.', '!', '?', ';', ':', '"', '\'')
+}
+
+/**
+ * High-speed, gapless voice capture controller tuned for rapid 240+ WPM continuous speech:
+ * - Uses Android 13+ EXTRA_SEGMENTED_SESSION (onSegmentResults / onEndOfSegmentedSession) for
+ *   continuous zero-gap streaming recognition without tearing down between phrases.
+ * - Uses FORMATTING_OPTIMIZE_LATENCY & extended silence windows (15s) so fast monologues don't cut off.
+ * - Reuses the SpeechRecognizer instance on restarts with 0ms delay and commits partial hypotheses
+ *   before any restart so no spoken word is lost.
  */
 class VoiceCaptureController(private val context: Context) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -82,6 +123,8 @@ class VoiceCaptureController(private val context: Context) {
   private var currentLanguageTag: String = "en-US"
   private var shouldKeepAudio: Boolean = true
   private var fallbackWithoutAudioPipe = false
+  private var disableSegmentedSession = false
+  private var receivedAnyResultInSegment = false
 
   private val committedTimestamps = mutableListOf<WordTimestamp>()
   private var lastPartialWords = emptyList<String>()
@@ -108,6 +151,7 @@ class VoiceCaptureController(private val context: Context) {
     currentLanguageTag = languageTag
     shouldKeepAudio = keepAudio
     fallbackWithoutAudioPipe = false
+    disableSegmentedSession = false
     committedTimestamps.clear()
     lastPartialWords = emptyList()
     partialWordTimes.clear()
@@ -135,7 +179,8 @@ class VoiceCaptureController(private val context: Context) {
     if (!anyAvailable) return
 
     VoiceCaptureService.start(context)
-    beginRecognitionSegment()
+    ensureRecognizerCreated()
+    beginListeningSegment()
     startTimer()
   }
 
@@ -147,7 +192,7 @@ class VoiceCaptureController(private val context: Context) {
     if (_state.value.phase != CapturePhase.LISTENING) return
     commitPartialToTranscript()
     sessionStartElapsedBase = _state.value.elapsedMs
-    stopRecognitionOnly()
+    stopAudioAndRecognizer()
     _state.value = _state.value.copy(
       phase = CapturePhase.PAUSED,
       rmsLevel = 0f,
@@ -158,13 +203,14 @@ class VoiceCaptureController(private val context: Context) {
   fun resume() {
     if (_state.value.phase != CapturePhase.PAUSED) return
     _state.value = _state.value.copy(phase = CapturePhase.LISTENING, errorMessage = null)
-    beginRecognitionSegment()
+    ensureRecognizerCreated()
+    beginListeningSegment()
     startTimer()
   }
 
   fun cancelAndDiscard() {
     timerJob?.cancel()
-    stopRecognitionOnly()
+    stopAudioAndRecognizer()
     VoiceCaptureService.stop(context)
     currentAudioFile?.let { runCatching { it.delete() } }
     currentAudioFile = null
@@ -175,7 +221,7 @@ class VoiceCaptureController(private val context: Context) {
   fun stopAndCollect(): CaptureUiState {
     timerJob?.cancel()
     commitPartialToTranscript()
-    stopRecognitionOnly()
+    stopAudioAndRecognizer()
     VoiceCaptureService.stop(context)
     val snapshot = _state.value.copy(
       phase = CapturePhase.CLEANING_UP,
@@ -188,7 +234,7 @@ class VoiceCaptureController(private val context: Context) {
 
   fun resetToIdle() {
     timerJob?.cancel()
-    stopRecognitionOnly()
+    stopAudioAndRecognizer()
     VoiceCaptureService.stop(context)
     _state.value = CaptureUiState()
   }
@@ -200,118 +246,201 @@ class VoiceCaptureController(private val context: Context) {
     )
   }
 
-  private fun beginRecognitionSegment() {
-    stopRecognitionOnly()
-    activeSegmentStartTime = System.currentTimeMillis()
-    lastPartialWords = emptyList()
-    partialWordTimes.clear()
-
+  private fun ensureRecognizerCreated() {
+    if (speechRecognizer != null) return
     val useOnDevice = isOnDeviceAvailable()
     val recognizer = if (useOnDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
     } else {
       SpeechRecognizer.createSpeechRecognizer(context)
     }
+    recognizer.setRecognitionListener(createListener())
     speechRecognizer = recognizer
+  }
 
-    recognizer.setRecognitionListener(object : RecognitionListener {
-      override fun onReadyForSpeech(params: Bundle?) = Unit
-      override fun onBeginningOfSpeech() = Unit
+  private fun createListener(): RecognitionListener = object : RecognitionListener {
+    override fun onReadyForSpeech(params: Bundle?) = Unit
+    override fun onBeginningOfSpeech() = Unit
 
-      override fun onRmsChanged(rmsdB: Float) {
-        // Normalize Android SpeechRecognizer RMS (-2 dB .. 10 dB) into 0f..1f
-        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
-        if (_state.value.phase == CapturePhase.LISTENING) {
-          _state.value = _state.value.copy(rmsLevel = normalized)
-        }
+    override fun onRmsChanged(rmsdB: Float) {
+      val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.06f, 1f)
+      if (_state.value.phase == CapturePhase.LISTENING) {
+        _state.value = _state.value.copy(rmsLevel = normalized)
+      }
+    }
+
+    override fun onBufferReceived(buffer: ByteArray?) = Unit
+    override fun onEndOfSpeech() = Unit
+
+    override fun onSegmentResults(segmentResults: Bundle) {
+      receivedAnyResultInSegment = true
+      val matches = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+      val best = matches?.firstOrNull()?.trim().orEmpty()
+      if (best.isNotEmpty()) {
+        appendSegmentText(best)
+      }
+    }
+
+    override fun onEndOfSegmentedSession() {
+      commitPartialToTranscript()
+      if (_state.value.phase == CapturePhase.LISTENING) {
+        beginListeningSegment()
+      }
+    }
+
+    override fun onError(error: Int) {
+      if (_state.value.phase != CapturePhase.LISTENING) return
+
+      // Always commit any spoken partial words before restarting or pausing!
+      commitPartialToTranscript()
+
+      // Fallback 1: If EXTRA_AUDIO_SOURCE pipe caused an early error, retry without pipe
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        shouldKeepAudio &&
+        !fallbackWithoutAudioPipe &&
+        !receivedAnyResultInSegment
+      ) {
+        fallbackWithoutAudioPipe = true
+        stopAudioPipeOnly()
+        beginListeningSegment()
+        return
       }
 
-      override fun onBufferReceived(buffer: ByteArray?) = Unit
-      override fun onEndOfSpeech() = Unit
-
-      override fun onError(error: Int) {
-        if (_state.value.phase != CapturePhase.LISTENING) return
-        // If EXTRA_AUDIO_SOURCE pipe failed on this device, retry once without pipe
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldKeepAudio && !fallbackWithoutAudioPipe) {
-          fallbackWithoutAudioPipe = true
-          beginRecognitionSegment()
-          return
-        }
-        when (error) {
-          SpeechRecognizer.ERROR_NO_MATCH,
-          SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-            // Tolerate pauses naturally: silently restart listening segment
-            if (_state.value.phase == CapturePhase.LISTENING) {
-              scope.launch {
-                delay(120L)
-                if (_state.value.phase == CapturePhase.LISTENING) {
-                  beginRecognitionSegment()
-                }
-              }
-            }
-          }
-          else -> {
-            _state.value = _state.value.copy(
-              phase = CapturePhase.PAUSED,
-              rmsLevel = 0f,
-              errorMessage = mapRecognizerError(error),
-            )
-            timerJob?.cancel()
-            stopRecognitionOnly()
-          }
-        }
+      // Fallback 2: If segmented session unsupported on this OEM speech service, switch to standard continuous restart
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !disableSegmentedSession &&
+        !receivedAnyResultInSegment &&
+        (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+      ) {
+        disableSegmentedSession = true
+        recreateAndRestart()
+        return
       }
 
-      override fun onResults(results: Bundle?) {
-        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-        val best = matches?.firstOrNull()?.trim().orEmpty()
-        if (best.isNotEmpty()) {
-          appendSegmentText(best)
+      when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+          // Zero-delay restart keeps listening immediately through pauses
+          if (_state.value.phase == CapturePhase.LISTENING) {
+            beginListeningSegment()
+          }
         }
-        // Keep listening continuously on pauses until user stops
-        if (_state.value.phase == CapturePhase.LISTENING) {
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+        SpeechRecognizer.ERROR_CLIENT -> {
           scope.launch {
-            delay(100L)
+            delay(40L)
             if (_state.value.phase == CapturePhase.LISTENING) {
-              beginRecognitionSegment()
+              recreateAndRestart()
             }
           }
         }
-      }
-
-      override fun onPartialResults(partialResults: Bundle?) {
-        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-        val best = matches?.firstOrNull()?.trim().orEmpty()
-        if (best.isNotEmpty() && _state.value.phase == CapturePhase.LISTENING) {
-          val words = best.split(Regex("""\s+""")).filter { it.isNotBlank() }
-          val currentElapsed = sessionStartElapsedBase + (System.currentTimeMillis() - activeSegmentStartTime)
-          for (i in words.indices) {
-            if (!partialWordTimes.containsKey(i)) {
-              partialWordTimes[i] = currentElapsed
-            }
-          }
-          lastPartialWords = words
-          _state.value = _state.value.copy(partialSuffix = best)
+        else -> {
+          _state.value = _state.value.copy(
+            phase = CapturePhase.PAUSED,
+            rmsLevel = 0f,
+            errorMessage = mapRecognizerError(error),
+          )
+          timerJob?.cancel()
+          stopAudioAndRecognizer()
         }
       }
+    }
 
-      override fun onEvent(eventType: Int, params: Bundle?) = Unit
-    })
+    override fun onResults(results: Bundle?) {
+      receivedAnyResultInSegment = true
+      val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+      val best = matches?.firstOrNull()?.trim().orEmpty()
+      if (best.isNotEmpty()) {
+        appendSegmentText(best)
+      } else {
+        commitPartialToTranscript()
+      }
+      if (_state.value.phase == CapturePhase.LISTENING) {
+        // Immediate 0ms restart so rapid 240 WPM speech isn't missed between utterances
+        beginListeningSegment()
+      }
+    }
+
+    override fun onPartialResults(partialResults: Bundle?) {
+      val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+      val best = matches?.firstOrNull()?.trim().orEmpty()
+      if (best.isNotEmpty() && _state.value.phase == CapturePhase.LISTENING) {
+        receivedAnyResultInSegment = true
+        val words = best.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val currentElapsed = _state.value.elapsedMs
+        for (i in words.indices) {
+          if (!partialWordTimes.containsKey(i)) {
+            partialWordTimes[i] = currentElapsed
+          }
+        }
+        lastPartialWords = words
+        _state.value = _state.value.copy(partialSuffix = best)
+      }
+    }
+
+    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+  }
+
+  private fun recreateAndRestart() {
+    runCatching { speechRecognizer?.destroy() }
+    speechRecognizer = null
+    ensureRecognizerCreated()
+    beginListeningSegment()
+  }
+
+  private fun beginListeningSegment() {
+    val recognizer = speechRecognizer ?: return
+    activeSegmentStartTime = System.currentTimeMillis()
+    receivedAnyResultInSegment = false
+    lastPartialWords = emptyList()
+    partialWordTimes.clear()
 
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
       putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLanguageTag)
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4500L)
-      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+      putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+      putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 180_000L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 15_000L)
+      putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8_000L)
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_LATENCY)
+        if (!disableSegmentedSession) {
+          if (shouldKeepAudio && !fallbackWithoutAudioPipe) {
+            putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+          } else {
+            putExtra(
+              RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+              RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+            )
+          }
+        }
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH, RecognizerIntent.LANGUAGE_SWITCH_QUICK_RESPONSE)
+      }
     }
 
-    // On Android 13+, pipe AudioRecord PCM into both local WAV and SpeechRecognizer
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shouldKeepAudio && !fallbackWithoutAudioPipe) {
-      val startedPipe = startAudioRecordPipe(intent)
-      if (!startedPipe) {
-        fallbackWithoutAudioPipe = true
+      if (!isRecordingAudio) {
+        val startedPipe = startAudioRecordPipe(intent)
+        if (!startedPipe) {
+          fallbackWithoutAudioPipe = true
+          if (!disableSegmentedSession) {
+            intent.putExtra(
+              RecognizerIntent.EXTRA_SEGMENTED_SESSION,
+              RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+            )
+          }
+        }
+      } else if (pipeReadFd != null) {
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeReadFd)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+        intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
       }
     }
 
@@ -326,20 +455,19 @@ class VoiceCaptureController(private val context: Context) {
   }
 
   private fun appendSegmentText(segment: String) {
-    val current = _state.value.transcript
-    val joined = if (current.isBlank()) segment else "$current $segment"
+    val merged = TranscriptMerger.combineCommittedAndPartial(_state.value.transcript, segment)
     val words = segment.split(Regex("""\s+""")).filter { it.isNotBlank() }
     val segmentEndElapsed = _state.value.elapsedMs
     words.forEachIndexed { idx, w ->
-      val start = partialWordTimes[idx] ?: (sessionStartElapsedBase + idx * 280L)
-      val end = partialWordTimes[idx + 1] ?: maxOf(start + 220L, segmentEndElapsed)
+      val start = partialWordTimes[idx] ?: (sessionStartElapsedBase + idx * 190L)
+      val end = partialWordTimes[idx + 1] ?: maxOf(start + 160L, segmentEndElapsed)
       committedTimestamps += WordTimestamp(word = w, startMs = start, endMs = end)
     }
     lastPartialWords = emptyList()
     partialWordTimes.clear()
     sessionStartElapsedBase = _state.value.elapsedMs
     _state.value = _state.value.copy(
-      transcript = joined,
+      transcript = merged,
       partialSuffix = "",
       wordTimestamps = committedTimestamps.toList(),
     )
@@ -372,12 +500,13 @@ class VoiceCaptureController(private val context: Context) {
       intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, audioFormat)
       intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, sampleRate)
 
+      // 4x minBuf prevents buffer underruns during fast 240 WPM speech
       val recorder = AudioRecord(
         MediaRecorder.AudioSource.MIC,
         sampleRate,
         channelConfig,
         audioFormat,
-        minBuf * 2,
+        minBuf * 4,
       )
       if (recorder.state != AudioRecord.STATE_INITIALIZED) {
         recorder.release()
@@ -405,7 +534,6 @@ class VoiceCaptureController(private val context: Context) {
               totalPcmBytes += read
               runCatching { pipeOut.write(buf, 0, read) }
 
-              // Compute smooth amplitude for Orb pulse
               var sumSq = 0.0
               var i = 0
               while (i + 1 < read) {
@@ -414,7 +542,7 @@ class VoiceCaptureController(private val context: Context) {
                 i += 2
               }
               val avg = if (read > 0) sumSq / (read / 2.0) else 0.0
-              val norm = sqrt((avg / 14000.0).coerceIn(0.0, 1.0)).toFloat().coerceIn(0.05f, 1f)
+              val norm = sqrt((avg / 14000.0).coerceIn(0.0, 1.0)).toFloat().coerceIn(0.06f, 1f)
               if (_state.value.phase == CapturePhase.LISTENING) {
                 _state.value = _state.value.copy(rmsLevel = norm)
               }
@@ -432,6 +560,7 @@ class VoiceCaptureController(private val context: Context) {
         }
       }.apply {
         name = "MurmurAudioPipe"
+        priority = Thread.MAX_PRIORITY
         start()
       }
       true
@@ -477,13 +606,15 @@ class VoiceCaptureController(private val context: Context) {
     write((i shr 8) and 0xFF)
   }
 
-  private fun stopRecognitionOnly() {
+  private fun stopAudioPipeOnly() {
     isRecordingAudio = false
-    audioThread?.let { t ->
-      runCatching { t.join(250L) }
-    }
+    audioThread?.let { t -> runCatching { t.join(250L) } }
     audioThread = null
     closePipe()
+  }
+
+  private fun stopAudioAndRecognizer() {
+    stopAudioPipeOnly()
     runCatching {
       speechRecognizer?.stopListening()
       speechRecognizer?.destroy()
@@ -509,7 +640,7 @@ class VoiceCaptureController(private val context: Context) {
             elapsedMs = base + (System.currentTimeMillis() - segmentWallStart),
           )
         }
-        delay(100L)
+        delay(80L)
       }
     }
   }

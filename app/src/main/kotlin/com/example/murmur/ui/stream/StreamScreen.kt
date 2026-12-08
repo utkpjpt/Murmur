@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,7 +46,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,7 +66,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,13 +95,22 @@ import com.example.murmur.domain.model.Note
 import com.example.murmur.domain.model.SavedView
 import com.example.murmur.domain.resurface.ResurfaceCandidate
 import com.example.murmur.domain.resurface.ResurfaceSelector
+import com.example.murmur.ui.components.AmbientLiquidBackground
+import com.example.murmur.ui.components.LiquidGlassSurface
+import com.example.murmur.ui.components.LocalLiquidGlassBackdrop
 import com.example.murmur.ui.components.MurmurIcons
 import com.example.murmur.ui.components.OrbButton
 import com.example.murmur.ui.components.RecordingSheetContent
+import com.example.murmur.ui.components.liquidGlassBackdropSource
+import com.example.murmur.ui.components.rememberLiquidGlassBackdropState
 import com.example.murmur.ui.theme.DangerRed
 import com.example.murmur.ui.theme.Ember
+import com.example.murmur.ui.theme.IosMotion
 import com.example.murmur.ui.theme.Mint
 import com.example.murmur.ui.theme.MintSoft
+import com.example.murmur.ui.theme.iosPressBounce
+import com.example.murmur.ui.theme.rememberIosOverscrollEffect
+import com.example.murmur.ui.theme.rememberReducedMotion
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -116,7 +128,10 @@ fun StreamScreen(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val reduceMotion = rememberReducedMotion()
   val snackbarHostState = remember { SnackbarHostState() }
+  val backdropState = rememberLiquidGlassBackdropState()
+  val iosOverscroll = rememberIosOverscrollEffect()
 
   val allNotes by container.noteRepository.notes.collectAsState(initial = emptyList())
   val savedViews by container.noteRepository.savedViews.collectAsState(initial = emptyList())
@@ -192,7 +207,7 @@ fun StreamScreen(
       savedNote.reminderAtMillis?.let { at ->
         container.reminderScheduler.scheduleReminder(savedNote.id, at)
       }
-      delay(220L)
+      delay(200L)
       container.captureController.resetToIdle()
       showRecordingOverlay = false
 
@@ -209,7 +224,6 @@ fun StreamScreen(
     }
   }
 
-  // Handle foreground notification "Stop & save" broadcast
   DisposableEffect(Unit) {
     val receiver = object : BroadcastReceiver() {
       override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -225,283 +239,341 @@ fun StreamScreen(
     onDispose { runCatching { context.unregisterReceiver(receiver) } }
   }
 
-  Scaffold(
-    containerColor = MaterialTheme.colorScheme.background,
-    snackbarHost = { SnackbarHost(snackbarHostState) },
-    topBar = {
-      if (inSelectionMode) {
-        SelectionTopBar(
-          count = selectedNoteIds.size,
-          onClear = { selectedNoteIds = emptySet() },
-          onArchiveSelected = {
-            val ids = selectedNoteIds.toList()
-            selectedNoteIds = emptySet()
-            scope.launch { container.noteRepository.archiveNotes(ids) }
-          },
-          onDeleteSelected = {
-            val ids = selectedNoteIds.toList()
-            selectedNoteIds = emptySet()
-            scope.launch { container.noteRepository.deleteNotes(ids) }
-          },
-          onShareSelected = {
-            val selectedNotes = activeNotes.filter { it.id in selectedNoteIds }
-            val md = BackupManager.exportAllMarkdown(selectedNotes)
-            shareText(context, md, "Murmur notes")
-            selectedNoteIds = emptySet()
-          },
-        )
-      } else {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Surface(
-            modifier = Modifier
-              .weight(1f)
-              .height(48.dp)
-              .clip(RoundedCornerShape(999.dp))
-              .clickable { onOpenSearch(null, emptySet()) },
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(999.dp),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 16.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Icon(
-                imageVector = MurmurIcons.Search,
-                contentDescription = "Search notes",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-              )
-              Text(
-                text = "Search Murmur",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-              )
-            }
-          }
+  val isListening = showRecordingOverlay && captureState.phase == CapturePhase.LISTENING
 
-          Box {
-            IconButton(
-              onClick = { showMenu = true },
-              modifier = Modifier.size(48.dp),
-            ) {
-              Icon(
-                imageVector = MurmurIcons.MoreVert,
-                contentDescription = "More options",
-                tint = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-            DropdownMenu(
-              expanded = showMenu,
-              onDismissRequest = { showMenu = false },
-            ) {
-              DropdownMenuItem(
-                text = { Text("Settings") },
-                leadingIcon = { Icon(MurmurIcons.Settings, null, modifier = Modifier.size(20.dp)) },
-                onClick = {
-                  showMenu = false
-                  onOpenSettings()
-                },
-              )
-              DropdownMenuItem(
-                text = { Text("Export all as Markdown") },
-                leadingIcon = { Icon(MurmurIcons.Share, null, modifier = Modifier.size(20.dp)) },
-                onClick = {
-                  showMenu = false
-                  val md = BackupManager.exportAllMarkdown(activeNotes)
-                  shareText(context, md, "Murmur Export")
-                },
-              )
-            }
-          }
-        }
-      }
-    },
-  ) { innerPadding ->
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding),
-    ) {
-      if (activeNotes.isEmpty() && savedViews.isEmpty()) {
-        // PRD Empty state: one friendly line instead of a tutorial
+  CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdropState) {
+    Scaffold(
+      containerColor = Color.Transparent,
+      snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+      Box(modifier = Modifier.fillMaxSize()) {
+        // Backdrop source layer: ambient mesh + scrollable Stream cards
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp)
-            .padding(bottom = 120.dp),
-          contentAlignment = Alignment.Center,
-        ) {
-          Text(
-            text = "Press the glowing circle and say something.",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      } else {
-        LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 148.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          if (savedViews.isNotEmpty()) {
-            item(key = "saved_views") {
-              SavedViewsRow(
-                views = savedViews,
-                onOpenView = { view -> onOpenSearch(view.query, view.filters) },
-                onRemoveView = { id -> scope.launch { container.noteRepository.deleteSavedView(id) } },
-              )
-            }
-          }
-
-          if (resurfaceCandidate != null) {
-            item(key = "resurface_${resurfaceCandidate.note.id}") {
-              ResurfaceCard(
-                candidate = resurfaceCandidate,
-                onOpen = { onOpenNote(resurfaceCandidate.note.id) },
-                onDone = {
-                  scope.launch { container.noteRepository.handleResurfaceDone(resurfaceCandidate.note.id) }
-                },
-                onLater = {
-                  scope.launch { container.noteRepository.handleResurfaceLater(resurfaceCandidate.note.id) }
-                },
-                onNotUseful = {
-                  scope.launch { container.noteRepository.handleResurfaceNotUseful(resurfaceCandidate.note.id) }
-                },
-              )
-            }
-          }
-
-          items(activeNotes, key = { it.id }) { note ->
-            SwipeableNoteCard(
-              note = note,
-              isSelected = note.id in selectedNoteIds,
-              inSelectionMode = inSelectionMode,
-              onClick = {
-                if (inSelectionMode) {
-                  selectedNoteIds = if (note.id in selectedNoteIds) selectedNoteIds - note.id else selectedNoteIds + note.id
-                } else {
-                  onOpenNote(note.id)
-                }
-              },
-              onLongClick = {
-                selectedNoteIds = selectedNoteIds + note.id
-              },
-              onSwipeComplete = {
-                scope.launch {
-                  container.noteRepository.markCompletedOrArchived(note.id, true)
-                  val res = snackbarHostState.showSnackbar(
-                    message = "Completed \"${note.title}\"",
-                    actionLabel = "Undo",
-                    duration = SnackbarDuration.Short,
-                  )
-                  if (res == SnackbarResult.ActionPerformed) {
-                    container.noteRepository.markCompletedOrArchived(note.id, false)
-                  }
-                }
-              },
-              onSwipeDelete = {
-                scope.launch {
-                  container.noteRepository.deleteNote(note.id)
-                  val res = snackbarHostState.showSnackbar(
-                    message = "Deleted \"${note.title}\"",
-                    actionLabel = "Undo",
-                    duration = SnackbarDuration.Short,
-                  )
-                  if (res == SnackbarResult.ActionPerformed) {
-                    container.noteRepository.restoreDeletedNote(note)
-                  }
-                }
-              },
-            )
-          }
-        }
-      }
-
-      // Bottom thumb-first Orb + Keyboard compose control
-      Box(
-        modifier = Modifier
-          .align(Alignment.BottomCenter)
-          .fillMaxWidth()
-          .background(
-            Brush.verticalGradient(
-              colors = listOf(
-                Color.Transparent,
-                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                MaterialTheme.colorScheme.background,
-              ),
+            .liquidGlassBackdropSource(
+              state = backdropState,
+              surfaceColor = MaterialTheme.colorScheme.background,
             ),
-          )
-          .navigationBarsPadding()
-          .padding(bottom = 12.dp, top = 20.dp),
-      ) {
-        OrbButton(
-          isRecording = showRecordingOverlay && captureState.phase == CapturePhase.LISTENING,
-          isSaving = captureState.phase == CapturePhase.CLEANING_UP,
-          rmsLevel = captureState.rmsLevel,
-          onTapToggle = {
-            if (showRecordingOverlay) {
-              stopAndSaveCapture()
-            } else {
-              requestOrStartCapture(handsFreeLocked = true)
-            }
-          },
-          onHoldStart = {
-            if (!showRecordingOverlay) {
-              requestOrStartCapture(handsFreeLocked = false)
-            }
-          },
-          onHoldReleaseSave = {
-            if (showRecordingOverlay && !captureState.isHandsFreeLocked) {
-              stopAndSaveCapture()
-            }
-          },
-          onSwipeUpLock = {
-            container.captureController.setHandsFreeLocked(true)
-          },
-          onSwipeLeftCancel = {
-            container.captureController.cancelAndDiscard()
-            showRecordingOverlay = false
-          },
-          modifier = Modifier.align(Alignment.Center),
-        )
-
-        FilledTonalIconButton(
-          onClick = { showTypedCompose = true },
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .padding(end = 28.dp)
-            .size(48.dp),
         ) {
-          Icon(
-            imageVector = MurmurIcons.Keyboard,
-            contentDescription = "Type a note",
-            tint = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-      }
+          AmbientLiquidBackground(isRecording = isListening)
 
-      // Live Recording Bottom Sheet Overlay
-      AnimatedVisibility(
-        visible = showRecordingOverlay,
-        enter = slideInVertically { it } + fadeIn(),
-        exit = slideOutVertically { it } + fadeOut(),
-        modifier = Modifier.align(Alignment.BottomCenter),
-      ) {
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-          color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 8.dp,
-          shadowElevation = 16.dp,
+          if (activeNotes.isEmpty() && savedViews.isEmpty()) {
+            Box(
+              modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 32.dp)
+                .padding(bottom = 110.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              LiquidGlassSurface(
+                shape = RoundedCornerShape(24.dp),
+                enableBackdropBlur = false,
+                modifier = Modifier.padding(horizontal = 8.dp),
+              ) {
+                Text(
+                  text = "Press the glowing circle and say something.",
+                  style = MaterialTheme.typography.bodyLarge,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                )
+              }
+            }
+          } else {
+            LazyColumn(
+              modifier = Modifier.fillMaxSize(),
+              overscrollEffect = iosOverscroll,
+              contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = innerPadding.calculateTopPadding() + 78.dp,
+                bottom = innerPadding.calculateBottomPadding() + 152.dp,
+              ),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              if (savedViews.isNotEmpty()) {
+                item(key = "saved_views") {
+                  SavedViewsRow(
+                    views = savedViews,
+                    onOpenView = { view -> onOpenSearch(view.query, view.filters) },
+                    onRemoveView = { id -> scope.launch { container.noteRepository.deleteSavedView(id) } },
+                  )
+                }
+              }
+
+              if (resurfaceCandidate != null) {
+                item(key = "resurface_${resurfaceCandidate.note.id}") {
+                  ResurfaceCard(
+                    candidate = resurfaceCandidate,
+                    onOpen = { onOpenNote(resurfaceCandidate.note.id) },
+                    onDone = {
+                      scope.launch { container.noteRepository.handleResurfaceDone(resurfaceCandidate.note.id) }
+                    },
+                    onLater = {
+                      scope.launch { container.noteRepository.handleResurfaceLater(resurfaceCandidate.note.id) }
+                    },
+                    onNotUseful = {
+                      scope.launch { container.noteRepository.handleResurfaceNotUseful(resurfaceCandidate.note.id) }
+                    },
+                    modifier = Modifier.animateItem(
+                      fadeInSpec = IosMotion.gate(reduceMotion, IosMotion.fade()),
+                      placementSpec = IosMotion.gate(reduceMotion, IosMotion.expressive()),
+                      fadeOutSpec = IosMotion.gate(reduceMotion, IosMotion.fade()),
+                    ),
+                  )
+                }
+              }
+
+              items(activeNotes, key = { it.id }) { note ->
+                SwipeableNoteCard(
+                  note = note,
+                  isSelected = note.id in selectedNoteIds,
+                  inSelectionMode = inSelectionMode,
+                  onClick = {
+                    if (inSelectionMode) {
+                      selectedNoteIds = if (note.id in selectedNoteIds) selectedNoteIds - note.id else selectedNoteIds + note.id
+                    } else {
+                      onOpenNote(note.id)
+                    }
+                  },
+                  onLongClick = {
+                    selectedNoteIds = selectedNoteIds + note.id
+                  },
+                  onSwipeComplete = {
+                    scope.launch {
+                      container.noteRepository.markCompletedOrArchived(note.id, true)
+                      val res = snackbarHostState.showSnackbar(
+                        message = "Completed \"${note.title}\"",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                      )
+                      if (res == SnackbarResult.ActionPerformed) {
+                        container.noteRepository.markCompletedOrArchived(note.id, false)
+                      }
+                    }
+                  },
+                  onSwipeDelete = {
+                    scope.launch {
+                      container.noteRepository.deleteNote(note.id)
+                      val res = snackbarHostState.showSnackbar(
+                        message = "Deleted \"${note.title}\"",
+                        actionLabel = "Undo",
+                        duration = SnackbarDuration.Short,
+                      )
+                      if (res == SnackbarResult.ActionPerformed) {
+                        container.noteRepository.restoreDeletedNote(note)
+                      }
+                    }
+                  },
+                  modifier = Modifier.animateItem(
+                    fadeInSpec = IosMotion.gate(reduceMotion, IosMotion.fade()),
+                    placementSpec = IosMotion.gate(reduceMotion, IosMotion.expressive()),
+                    fadeOutSpec = IosMotion.gate(reduceMotion, IosMotion.fade()),
+                  ),
+                )
+              }
+            }
+          }
+        }
+
+        // Floating Liquid Glass Top Bar (refracts scrolling cards behind it)
+        if (inSelectionMode) {
+          SelectionTopBar(
+            count = selectedNoteIds.size,
+            onClear = { selectedNoteIds = emptySet() },
+            onArchiveSelected = {
+              val ids = selectedNoteIds.toList()
+              selectedNoteIds = emptySet()
+              scope.launch { container.noteRepository.archiveNotes(ids) }
+            },
+            onDeleteSelected = {
+              val ids = selectedNoteIds.toList()
+              selectedNoteIds = emptySet()
+              scope.launch { container.noteRepository.deleteNotes(ids) }
+            },
+            onShareSelected = {
+              val selectedNotes = activeNotes.filter { it.id in selectedNoteIds }
+              val md = BackupManager.exportAllMarkdown(selectedNotes)
+              shareText(context, md, "Murmur notes")
+              selectedNoteIds = emptySet()
+            },
+            modifier = Modifier.align(Alignment.TopCenter),
+          )
+        } else {
+          Row(
+            modifier = Modifier
+              .align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .statusBarsPadding()
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(999.dp),
+              blurRadius = 20.dp,
+              enableLensRefraction = true,
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .iosPressBounce()
+                .clickable { onOpenSearch(null, emptySet()) },
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxSize()
+                  .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = MurmurIcons.Search,
+                  contentDescription = "Search notes",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(19.dp),
+                )
+                Text(
+                  text = "Search Murmur",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            }
+
+            Box {
+              LiquidGlassSurface(
+                shape = CircleShape,
+                blurRadius = 20.dp,
+                enableLensRefraction = true,
+                modifier = Modifier
+                  .size(48.dp)
+                  .iosPressBounce(),
+              ) {
+                IconButton(
+                  onClick = { showMenu = true },
+                  modifier = Modifier.size(48.dp),
+                ) {
+                  Icon(
+                    imageVector = MurmurIcons.MoreVert,
+                    contentDescription = "More options",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+              DropdownMenu(
+                expanded = showMenu,
+                onDismissRequest = { showMenu = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text("Settings") },
+                  leadingIcon = { Icon(MurmurIcons.Settings, null, modifier = Modifier.size(20.dp)) },
+                  onClick = {
+                    showMenu = false
+                    onOpenSettings()
+                  },
+                )
+                DropdownMenuItem(
+                  text = { Text("Export all as Markdown") },
+                  leadingIcon = { Icon(MurmurIcons.Share, null, modifier = Modifier.size(20.dp)) },
+                  onClick = {
+                    showMenu = false
+                    val md = BackupManager.exportAllMarkdown(activeNotes)
+                    shareText(context, md, "Murmur Export")
+                  },
+                )
+              }
+            }
+          }
+        }
+
+        // Bottom thumb-first Liquid Glass Orb Dock + Keyboard glass circle
+        AnimatedVisibility(
+          visible = !showRecordingOverlay,
+          enter = fadeIn(IosMotion.gate(reduceMotion, IosMotion.fade())) +
+            scaleIn(IosMotion.gate(reduceMotion, IosMotion.expressive()), initialScale = 0.88f),
+          exit = fadeOut(IosMotion.gate(reduceMotion, IosMotion.fade())) +
+            scaleOut(IosMotion.gate(reduceMotion, IosMotion.fade()), targetScale = 0.88f),
+          modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxWidth()
+              .background(
+                Brush.verticalGradient(
+                  colors = listOf(
+                    Color.Transparent,
+                    MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                  ),
+                ),
+              )
+              .navigationBarsPadding()
+              .padding(bottom = 12.dp, top = 16.dp),
+          ) {
+            OrbButton(
+              isRecording = isListening,
+              isSaving = captureState.phase == CapturePhase.CLEANING_UP,
+              rmsLevel = captureState.rmsLevel,
+              onTapToggle = {
+                if (showRecordingOverlay) {
+                  stopAndSaveCapture()
+                } else {
+                  requestOrStartCapture(handsFreeLocked = true)
+                }
+              },
+              onHoldStart = {
+                if (!showRecordingOverlay) {
+                  requestOrStartCapture(handsFreeLocked = false)
+                }
+              },
+              onHoldReleaseSave = {
+                if (showRecordingOverlay && !captureState.isHandsFreeLocked) {
+                  stopAndSaveCapture()
+                }
+              },
+              onSwipeUpLock = {
+                container.captureController.setHandsFreeLocked(true)
+              },
+              onSwipeLeftCancel = {
+                container.captureController.cancelAndDiscard()
+                showRecordingOverlay = false
+              },
+              modifier = Modifier.align(Alignment.Center),
+            )
+
+            LiquidGlassSurface(
+              shape = CircleShape,
+              blurRadius = 20.dp,
+              enableLensRefraction = true,
+              modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 28.dp)
+                .size(50.dp)
+                .iosPressBounce(),
+            ) {
+              IconButton(
+                onClick = { showTypedCompose = true },
+                modifier = Modifier.size(50.dp),
+              ) {
+                Icon(
+                  imageVector = MurmurIcons.Keyboard,
+                  contentDescription = "Type a note",
+                  tint = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+        }
+
+        // Live Liquid Glass Recording Bottom Sheet Overlay
+        AnimatedVisibility(
+          visible = showRecordingOverlay,
+          enter = slideInVertically(IosMotion.gate(reduceMotion, IosMotion.sheet())) { it } +
+            fadeIn(IosMotion.gate(reduceMotion, IosMotion.fade())),
+          exit = slideOutVertically(IosMotion.gate(reduceMotion, IosMotion.sheet())) { it } +
+            fadeOut(IosMotion.gate(reduceMotion, IosMotion.fade())),
+          modifier = Modifier.align(Alignment.BottomCenter),
         ) {
           RecordingSheetContent(
             state = captureState,
@@ -529,7 +601,6 @@ fun StreamScreen(
     }
   }
 
-  // Typed note quick sheet (with Bold, Bullet, Checkbox formatting)
   if (showTypedCompose) {
     TypedNoteBottomSheet(
       onDismiss = { showTypedCompose = false },
@@ -543,7 +614,6 @@ fun StreamScreen(
     )
   }
 
-  // Microphone rationale sheet if denied
   if (showMicRationale) {
     ModalBottomSheet(
       onDismissRequest = { showMicRationale = false },
@@ -574,6 +644,7 @@ fun StreamScreen(
               micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             },
             colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = Color.White),
+            shape = RoundedCornerShape(999.dp),
           ) {
             Text("Allow mic")
           }
@@ -590,30 +661,40 @@ private fun SelectionTopBar(
   onArchiveSelected: () -> Unit,
   onDeleteSelected: () -> Unit,
   onShareSelected: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  Row(
-    modifier = Modifier
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(999.dp),
+    blurRadius = 20.dp,
+    enableLensRefraction = true,
+    modifier = modifier
       .fillMaxWidth()
       .statusBarsPadding()
-      .padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
+      .padding(horizontal = 16.dp, vertical = 10.dp),
   ) {
-    IconButton(onClick = onClear) {
-      Icon(MurmurIcons.Close, contentDescription = "Cancel selection")
-    }
-    Text(
-      text = "$count selected",
-      style = MaterialTheme.typography.titleMedium,
-      modifier = Modifier.weight(1f),
-    )
-    IconButton(onClick = onShareSelected) {
-      Icon(MurmurIcons.Share, contentDescription = "Share selected")
-    }
-    IconButton(onClick = onArchiveSelected) {
-      Icon(MurmurIcons.Archive, contentDescription = "Archive selected")
-    }
-    IconButton(onClick = onDeleteSelected) {
-      Icon(MurmurIcons.Delete, contentDescription = "Delete selected")
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 6.dp, vertical = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      IconButton(onClick = onClear) {
+        Icon(MurmurIcons.Close, contentDescription = "Cancel selection")
+      }
+      Text(
+        text = "$count selected",
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.weight(1f),
+      )
+      IconButton(onClick = onShareSelected) {
+        Icon(MurmurIcons.Share, contentDescription = "Share selected")
+      }
+      IconButton(onClick = onArchiveSelected) {
+        Icon(MurmurIcons.Archive, contentDescription = "Archive selected")
+      }
+      IconButton(onClick = onDeleteSelected) {
+        Icon(MurmurIcons.Delete, contentDescription = "Delete selected")
+      }
     }
   }
 }
@@ -642,6 +723,7 @@ private fun SavedViewsRow(
               .clickable { onRemoveView(view.id) },
           )
         },
+        modifier = Modifier.iosPressBounce(),
       )
     }
   }
@@ -654,14 +736,17 @@ private fun ResurfaceCard(
   onDone: () -> Unit,
   onLater: () -> Unit,
   onNotUseful: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  Surface(
-    modifier = Modifier
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(22.dp),
+    tintColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+    accentTint = Mint,
+    enableBackdropBlur = false,
+    modifier = modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(20.dp))
+      .iosPressBounce()
       .clickable(onClick = onOpen),
-    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-    shape = RoundedCornerShape(20.dp),
   ) {
     Column(
       modifier = Modifier.padding(16.dp),
@@ -708,7 +793,9 @@ private fun ResurfaceCard(
           colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Color(0xFF14141A)),
           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
           shape = RoundedCornerShape(999.dp),
-          modifier = Modifier.height(34.dp),
+          modifier = Modifier
+            .height(34.dp)
+            .iosPressBounce(),
         ) {
           Text("Done", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
         }
@@ -716,7 +803,9 @@ private fun ResurfaceCard(
           onClick = onLater,
           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
           shape = RoundedCornerShape(999.dp),
-          modifier = Modifier.height(34.dp),
+          modifier = Modifier
+            .height(34.dp)
+            .iosPressBounce(),
         ) {
           Text("Later", style = MaterialTheme.typography.labelMedium)
         }
@@ -742,25 +831,21 @@ private fun SwipeableNoteCard(
   onLongClick: () -> Unit,
   onSwipeComplete: () -> Unit,
   onSwipeDelete: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  val dismissState = rememberSwipeToDismissBoxState(
-    confirmValueChange = { value ->
-      when (value) {
-        SwipeToDismissBoxValue.StartToEnd -> {
-          onSwipeComplete()
-          true
-        }
-        SwipeToDismissBoxValue.EndToStart -> {
-          onSwipeDelete()
-          true
-        }
-        SwipeToDismissBoxValue.Settled -> false
-      }
-    },
-  )
+  val dismissState = rememberSwipeToDismissBoxState()
+
+  LaunchedEffect(dismissState.currentValue) {
+    when (dismissState.currentValue) {
+      SwipeToDismissBoxValue.StartToEnd -> onSwipeComplete()
+      SwipeToDismissBoxValue.EndToStart -> onSwipeDelete()
+      SwipeToDismissBoxValue.Settled -> Unit
+    }
+  }
 
   SwipeToDismissBox(
     state = dismissState,
+    modifier = modifier,
     enableDismissFromStartToEnd = !inSelectionMode,
     enableDismissFromEndToStart = !inSelectionMode,
     backgroundContent = {
@@ -773,7 +858,7 @@ private fun SwipeableNoteCard(
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .clip(RoundedCornerShape(18.dp))
+          .clip(RoundedCornerShape(20.dp))
           .background(bgColor)
           .padding(horizontal = 20.dp),
         contentAlignment = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
@@ -786,16 +871,18 @@ private fun SwipeableNoteCard(
       }
     },
   ) {
-    Surface(
+    LiquidGlassSurface(
+      shape = RoundedCornerShape(20.dp),
+      tintColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else null,
+      accentTint = if (note.isPinned) Mint else MaterialTheme.colorScheme.primary,
+      enableBackdropBlur = false,
       modifier = Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(18.dp))
+        .iosPressBounce(enabled = !inSelectionMode)
         .combinedClickable(
           onClick = onClick,
           onLongClick = onLongClick,
         ),
-      color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-      shape = RoundedCornerShape(18.dp),
     ) {
       Column(
         modifier = Modifier.padding(16.dp),
@@ -854,21 +941,21 @@ private fun SwipeableNoteCard(
             if (progress.hasItems) {
               MiniChip(
                 text = "☑ ${progress.label}",
-                containerColor = if (progress.isAllDone) MintSoft else MaterialTheme.colorScheme.surfaceContainerHigh,
+                containerColor = if (progress.isAllDone) MintSoft else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                 contentColor = if (progress.isAllDone) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
             if (!note.reminderLabel.isNullOrBlank()) {
               MiniChip(
                 text = "⏰ ${note.reminderLabel}",
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
               )
             }
             note.tags.forEach { tag ->
               MiniChip(
                 text = "#$tag",
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                 contentColor = MaterialTheme.colorScheme.primary,
               )
             }
@@ -876,7 +963,7 @@ private fun SwipeableNoteCard(
               note.suggestedTags.take(2).forEach { tag ->
                 MiniChip(
                   text = "+ #$tag",
-                  containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                   contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
@@ -942,7 +1029,7 @@ private fun TypedNoteBottomSheet(
         placeholder = { Text("Title (optional)") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
       )
 
       OutlinedTextField(
@@ -950,12 +1037,11 @@ private fun TypedNoteBottomSheet(
         onValueChange = { body = it },
         placeholder = { Text("Write a thought, bullet list, or checklist…") },
         minLines = 4,
-        maxLines = 8,
+        maxLines = 10,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
       )
 
-      // Minimal formatting toolbar: Bold, Bullet, Checkbox only
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -984,6 +1070,7 @@ private fun TypedNoteBottomSheet(
           enabled = body.isNotBlank() || title.isNotBlank(),
           colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Color(0xFF14141A)),
           shape = RoundedCornerShape(999.dp),
+          modifier = Modifier.iosPressBounce(),
         ) {
           Text("Save")
         }
@@ -1002,7 +1089,7 @@ fun formatRelativeTimestamp(millis: Long): String {
     mins < 60 -> "${mins}m ago"
     hours < 24 -> "${hours}h ago"
     else -> {
-      val fmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault())
+      val fmt = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
       Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(fmt)
     }
   }

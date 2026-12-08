@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,9 +46,11 @@ import androidx.core.content.ContextCompat
 import com.example.murmur.MurmurApplication
 import com.example.murmur.domain.model.AudioRetention
 import com.example.murmur.domain.model.MurmurSettings
+import com.example.murmur.ui.components.LiquidGlassSurface
 import com.example.murmur.ui.components.RecordingSheetContent
 import com.example.murmur.ui.theme.Ember
 import com.example.murmur.ui.theme.MurmurTheme
+import com.example.murmur.ui.theme.iosPressBounce
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -125,14 +126,13 @@ class CaptureActivity : ComponentActivity() {
           note.reminderAtMillis?.let { at ->
             container.reminderScheduler.scheduleReminder(note.id, at)
           }
-          delay(250L)
+          delay(220L)
           container.captureController.resetToIdle()
           Toast.makeText(this@CaptureActivity, "Saved: ${note.title}", Toast.LENGTH_SHORT).show()
           finish()
         }
       }
 
-      // Listen for "Stop & save" from foreground service notification
       LaunchedEffect(Unit) {
         val receiver = object : BroadcastReceiver() {
           override fun onReceive(context: Context?, intent: Intent?) {
@@ -161,7 +161,7 @@ class CaptureActivity : ComponentActivity() {
             },
           contentAlignment = Alignment.BottomCenter,
         ) {
-          Surface(
+          Box(
             modifier = Modifier
               .fillMaxWidth()
               .clickable(
@@ -169,15 +169,18 @@ class CaptureActivity : ComponentActivity() {
                 indication = null,
                 onClick = {},
               ),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
           ) {
             if (!hasMicPermission) {
-              PermissionPrompt(
-                onAllow = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                onCancel = { finish() },
-              )
+              LiquidGlassSurface(
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+                enableBackdropBlur = false,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                PermissionPrompt(
+                  onAllow = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                  onCancel = { finish() },
+                )
+              }
             } else {
               RecordingSheetContent(
                 state = captureState,
@@ -239,7 +242,9 @@ private fun PermissionPrompt(
       onClick = onAllow,
       colors = ButtonDefaults.buttonColors(containerColor = Ember, contentColor = Color.White),
       shape = RoundedCornerShape(999.dp),
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .iosPressBounce(),
     ) {
       Text("Enable microphone")
     }

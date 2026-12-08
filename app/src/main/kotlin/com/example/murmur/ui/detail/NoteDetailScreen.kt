@@ -6,26 +6,36 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -35,7 +45,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,17 +53,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -79,13 +86,22 @@ import com.example.murmur.data.backup.BackupManager
 import com.example.murmur.domain.model.Note
 import com.example.murmur.domain.model.WordTimestamp
 import com.example.murmur.domain.structuring.VoiceStructurer
+import com.example.murmur.ui.components.AmbientLiquidBackground
+import com.example.murmur.ui.components.LiquidGlassSurface
+import com.example.murmur.ui.components.LocalLiquidGlassBackdrop
 import com.example.murmur.ui.components.MurmurIcons
 import com.example.murmur.ui.components.formatElapsed
+import com.example.murmur.ui.components.liquidGlassBackdropSource
+import com.example.murmur.ui.components.rememberLiquidGlassBackdropState
 import com.example.murmur.ui.stream.shareText
+import com.example.murmur.ui.theme.IosMotion
 import com.example.murmur.ui.theme.Mint
 import com.example.murmur.ui.theme.MintSoft
+import com.example.murmur.ui.theme.TabularTimerStyle
+import com.example.murmur.ui.theme.iosPressBounce
+import com.example.murmur.ui.theme.rememberIosOverscrollEffect
+import com.example.murmur.ui.theme.rememberReducedMotion
 import java.time.DayOfWeek
-import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -102,6 +118,10 @@ fun NoteDetailScreen(
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val reduceMotion = rememberReducedMotion()
+  val backdropState = rememberLiquidGlassBackdropState()
+  val iosOverscroll = rememberIosOverscrollEffect()
+
   val noteState by container.noteRepository.observeNote(noteId).collectAsState(initial = null)
   val playback by container.audioPlayer.state.collectAsState()
 
@@ -129,6 +149,7 @@ fun NoteDetailScreen(
 
   if (note == null) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+      AmbientLiquidBackground()
       Text("Loading note…", color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     return
@@ -143,374 +164,414 @@ fun NoteDetailScreen(
     scope.launch { container.noteRepository.saveNote(updated) }
   }
 
-  Scaffold(
-    containerColor = MaterialTheme.colorScheme.background,
-    topBar = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .statusBarsPadding()
-          .padding(horizontal = 8.dp, vertical = 6.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
+  CompositionLocalProvider(LocalLiquidGlassBackdrop provides backdropState) {
+    Scaffold(
+      containerColor = Color.Transparent,
+    ) { innerPadding ->
+      Box(modifier = Modifier.fillMaxSize()) {
+        // Scrollable content recorded into Liquid Glass backdrop
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .liquidGlassBackdropSource(
+              state = backdropState,
+              surfaceColor = MaterialTheme.colorScheme.background,
+            ),
         ) {
-          IconButton(onClick = onBack) {
-            Icon(MurmurIcons.ArrowBack, contentDescription = "Back")
+          AmbientLiquidBackground()
+
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState(), overscrollEffect = iosOverscroll)
+              .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = innerPadding.calculateTopPadding() + 72.dp,
+                bottom = innerPadding.calculateBottomPadding() + 120.dp,
+              ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            if (isEditingTitle) {
+              OutlinedTextField(
+                value = draftTitle,
+                onValueChange = { draftTitle = it },
+                singleLine = true,
+                trailingIcon = {
+                  IconButton(onClick = {
+                    isEditingTitle = false
+                    scope.launch {
+                      container.noteRepository.saveNote(note.copy(title = draftTitle.trim().ifBlank { note.title }))
+                    }
+                  }) {
+                    Icon(MurmurIcons.Check, contentDescription = "Save title", tint = Mint)
+                  }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+              )
+            } else {
+              Text(
+                text = note.title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable { isEditingTitle = true },
+              )
+            }
+
+            if (note.wasRestructured) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                AssistChip(
+                  onClick = { showWhatChanged = !showWhatChanged },
+                  leadingIcon = { Icon(MurmurIcons.Sparkles, null, tint = Mint, modifier = Modifier.size(16.dp)) },
+                  label = { Text("What changed", style = MaterialTheme.typography.labelMedium) },
+                  modifier = Modifier.iosPressBounce(),
+                )
+                AssistChip(
+                  onClick = { scope.launch { container.noteRepository.undoRestructure(note.id) } },
+                  leadingIcon = { Icon(MurmurIcons.Undo, null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Undo", style = MaterialTheme.typography.labelMedium) },
+                  modifier = Modifier.iosPressBounce(),
+                )
+              }
+
+              AnimatedVisibility(
+                visible = showWhatChanged,
+                enter = expandVertically(IosMotion.gate(reduceMotion, IosMotion.appear())) +
+                  fadeIn(IosMotion.gate(reduceMotion, IosMotion.fade())),
+                exit = shrinkVertically(IosMotion.gate(reduceMotion, IosMotion.appear())) +
+                  fadeOut(IosMotion.gate(reduceMotion, IosMotion.fade())),
+              ) {
+                LiquidGlassSurface(
+                  shape = RoundedCornerShape(16.dp),
+                  accentTint = Mint,
+                  enableBackdropBlur = false,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    note.restructureSummary?.let {
+                      Text(it, style = MaterialTheme.typography.labelMedium, color = Mint)
+                    }
+                    Text(
+                      text = "Original: \"${note.rawTranscript}\"",
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+            }
+
+            // Liquid Glass Reminder Row
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(16.dp),
+              accentTint = if (note.reminderLabel != null) Mint else MaterialTheme.colorScheme.primary,
+              enableBackdropBlur = false,
+              modifier = Modifier
+                .fillMaxWidth()
+                .iosPressBounce()
+                .clickable {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                      PackageManager.PERMISSION_GRANTED
+                  ) {
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  }
+                  showReminderSheet = true
+                },
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = MurmurIcons.Bell,
+                  contentDescription = null,
+                  tint = if (note.reminderLabel != null) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = note.reminderLabel ?: "Add reminder",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = if (note.reminderLabel != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f),
+                )
+                if (note.reminderLabel != null) {
+                  Text("Change", style = MaterialTheme.typography.labelMedium, color = Mint)
+                }
+              }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+
+            if (isEditingBody) {
+              BasicTextField(
+                value = draftBody,
+                onValueChange = { draftBody = it },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground),
+                cursorBrush = SolidColor(Mint),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(300.dp),
+              )
+            } else {
+              NoteInteractiveBody(
+                note = note,
+                activeAudioPosMs = if (playback.playingNoteId == note.id && playback.isPlaying) playback.positionMs else -1L,
+                onToggleChecklistLine = { lineIdx ->
+                  scope.launch { container.noteRepository.toggleChecklistLine(note.id, lineIdx) }
+                },
+                onWordTap = { wordTs ->
+                  val path = note.audioFilePath ?: return@NoteInteractiveBody
+                  container.audioPlayer.playFromWord(note.id, path, wordTs.startMs)
+                },
+                onStartEdit = {
+                  draftBody = note.displayContent
+                  isEditingBody = true
+                },
+              )
+            }
+
+            if (note.tags.isNotEmpty() || note.suggestedTags.isNotEmpty()) {
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                note.tags.forEach { tag ->
+                  FilterChip(
+                    selected = true,
+                    onClick = {
+                      scope.launch { container.noteRepository.saveNote(note.copy(tags = note.tags - tag)) }
+                    },
+                    label = { Text("#$tag") },
+                    modifier = Modifier.iosPressBounce(),
+                  )
+                }
+                note.suggestedTags.forEach { tag ->
+                  AssistChip(
+                    onClick = {
+                      scope.launch { container.noteRepository.acceptSuggestedTag(note.id, tag) }
+                    },
+                    label = { Text("+ #$tag") },
+                    trailingIcon = {
+                      Icon(
+                        imageVector = MurmurIcons.Close,
+                        contentDescription = "Ignore tag",
+                        modifier = Modifier
+                          .size(14.dp)
+                          .clickable {
+                            scope.launch { container.noteRepository.dismissSuggestedTag(note.id, tag) }
+                          },
+                      )
+                    },
+                    modifier = Modifier.iosPressBounce(),
+                  )
+                }
+              }
+            }
           }
+        }
+
+        // Floating Liquid Glass Top Header Bar
+        Row(
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          LiquidGlassSurface(
+            shape = CircleShape,
+            blurRadius = 20.dp,
+            enableLensRefraction = true,
+            modifier = Modifier
+              .size(44.dp)
+              .iosPressBounce(),
+          ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+              Icon(MurmurIcons.ArrowBack, contentDescription = "Back")
+            }
+          }
+
           Spacer(Modifier.weight(1f))
 
           if (note.rawTranscript.isNotBlank() && note.rawTranscript != note.cleanContent) {
-            SingleChoiceSegmentedButtonRow {
-              SegmentedButton(
-                selected = note.isCleanViewPreferred,
-                onClick = {
-                  scope.launch {
-                    container.noteRepository.saveNote(note.copy(isCleanViewPreferred = true))
-                  }
-                },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                label = { Text("Clean", style = MaterialTheme.typography.labelMedium) },
-              )
-              SegmentedButton(
-                selected = !note.isCleanViewPreferred,
-                onClick = {
-                  scope.launch {
-                    container.noteRepository.saveNote(note.copy(isCleanViewPreferred = false))
-                  }
-                },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                label = { Text("Raw", style = MaterialTheme.typography.labelMedium) },
-              )
-            }
-          }
-
-          IconButton(
-            onClick = {
-              scope.launch { container.noteRepository.saveNote(note.copy(isPinned = !note.isPinned)) }
-            },
-          ) {
-            Icon(
-              imageVector = MurmurIcons.Pin,
-              contentDescription = "Pin note",
-              tint = if (note.isPinned) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+            LiquidCleanRawToggle(
+              isClean = note.isCleanViewPreferred,
+              onSelect = { clean ->
+                scope.launch { container.noteRepository.saveNote(note.copy(isCleanViewPreferred = clean)) }
+              },
             )
           }
 
-          IconButton(
-            onClick = { shareText(context, BackupManager.noteToMarkdown(note), note.title) },
+          LiquidGlassSurface(
+            shape = RoundedCornerShape(999.dp),
+            blurRadius = 20.dp,
+            enableLensRefraction = true,
           ) {
-            Icon(MurmurIcons.Share, contentDescription = "Share as Markdown")
-          }
-
-          IconButton(
-            onClick = {
-              scope.launch {
-                container.noteRepository.deleteNote(note.id)
-                onBack()
-              }
-            },
-          ) {
-            Icon(MurmurIcons.Delete, contentDescription = "Delete note")
-          }
-        }
-      }
-    },
-    bottomBar = {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .imePadding()
-          .navigationBarsPadding(),
-      ) {
-        // Minimal formatting toolbar above keyboard when editing
-        AnimatedVisibility(visible = isEditingBody) {
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = {
-                  draftBody += "**bold**"
-                  commitBodyEdit(draftBody)
-                }) {
-                  Text("B", fontWeight = FontWeight.Bold)
-                }
-                IconButton(onClick = {
-                  val prefix = if (draftBody.isEmpty() || draftBody.endsWith("\n")) "- " else "\n- "
-                  draftBody += prefix
-                  commitBodyEdit(draftBody)
-                }) {
-                  Icon(MurmurIcons.BulletList, contentDescription = "Bullet")
-                }
-                IconButton(onClick = {
-                  val prefix = if (draftBody.isEmpty() || draftBody.endsWith("\n")) "- [ ] " else "\n- [ ] "
-                  draftBody += prefix
-                  commitBodyEdit(draftBody)
-                }) {
-                  Icon(MurmurIcons.CheckboxIcon, contentDescription = "Checkbox")
-                }
-              }
-              TextButton(onClick = {
-                commitBodyEdit(draftBody)
-                isEditingBody = false
-              }) {
-                Text("Done", color = Mint)
-              }
-            }
-          }
-        }
-
-        // Floating audio play bar when audio is attached
-        if (note.hasAudio && note.audioFilePath != null) {
-          val isThisPlaying = playback.playingNoteId == note.id && playback.isPlaying
-          val posMs = if (playback.playingNoteId == note.id) playback.positionMs else 0L
-          val durMs = if (playback.playingNoteId == note.id && playback.durationMs > 0L) playback.durationMs else note.audioDurationMs.coerceAtLeast(1L)
-
-          Surface(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 16.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              FilledTonalIconButton(
-                onClick = { container.audioPlayer.playOrToggle(note.id, note.audioFilePath) },
-                modifier = Modifier.size(40.dp),
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(
+                onClick = {
+                  scope.launch { container.noteRepository.saveNote(note.copy(isPinned = !note.isPinned)) }
+                },
+                modifier = Modifier.size(42.dp),
               ) {
                 Icon(
-                  imageVector = if (isThisPlaying) MurmurIcons.Pause else MurmurIcons.Play,
-                  contentDescription = if (isThisPlaying) "Pause audio" else "Play audio",
+                  imageVector = MurmurIcons.Pin,
+                  contentDescription = "Pin note",
+                  tint = if (note.isPinned) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
-
-              Slider(
-                value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
-                onValueChange = { fraction ->
-                  container.audioPlayer.seekTo((fraction * durMs).toLong())
+              IconButton(
+                onClick = { shareText(context, BackupManager.noteToMarkdown(note), note.title) },
+                modifier = Modifier.size(42.dp),
+              ) {
+                Icon(MurmurIcons.Share, contentDescription = "Share as Markdown")
+              }
+              IconButton(
+                onClick = {
+                  scope.launch {
+                    container.noteRepository.deleteNote(note.id)
+                    onBack()
+                  }
                 },
-                modifier = Modifier.weight(1f),
-              )
-
-              Text(
-                text = "${formatElapsed(posMs)} / ${formatElapsed(durMs)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-      }
-    },
-  ) { innerPadding ->
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(innerPadding)
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-      // Editable Title
-      if (isEditingTitle) {
-        OutlinedTextField(
-          value = draftTitle,
-          onValueChange = { draftTitle = it },
-          singleLine = true,
-          trailingIcon = {
-            IconButton(onClick = {
-              isEditingTitle = false
-              scope.launch { container.noteRepository.saveNote(note.copy(title = draftTitle.trim().ifBlank { note.title })) }
-            }) {
-              Icon(MurmurIcons.Check, contentDescription = "Save title", tint = Mint)
-            }
-          },
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(14.dp),
-        )
-      } else {
-        Text(
-          text = note.title,
-          style = MaterialTheme.typography.headlineMedium,
-          color = MaterialTheme.colorScheme.onBackground,
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable { isEditingTitle = true },
-        )
-      }
-
-      // "What changed" chip + one-tap Undo when restructured
-      if (note.wasRestructured) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          AssistChip(
-            onClick = { showWhatChanged = !showWhatChanged },
-            leadingIcon = {
-              Icon(MurmurIcons.Sparkles, null, tint = Mint, modifier = Modifier.size(16.dp))
-            },
-            label = { Text("What changed", style = MaterialTheme.typography.labelMedium) },
-          )
-          AssistChip(
-            onClick = { scope.launch { container.noteRepository.undoRestructure(note.id) } },
-            leadingIcon = {
-              Icon(MurmurIcons.Undo, null, modifier = Modifier.size(16.dp))
-            },
-            label = { Text("Undo", style = MaterialTheme.typography.labelMedium) },
-          )
-        }
-
-        AnimatedVisibility(visible = showWhatChanged) {
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier.padding(14.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              note.restructureSummary?.let {
-                Text(it, style = MaterialTheme.typography.labelMedium, color = Mint)
+                modifier = Modifier.size(42.dp),
+              ) {
+                Icon(MurmurIcons.Delete, contentDescription = "Delete note")
               }
-              Text(
-                text = "Original: \"${note.rawTranscript}\"",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
             }
           }
         }
-      }
 
-      // Reminder Row
-      Surface(
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(14.dp))
-          .clickable {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-              ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-              notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            showReminderSheet = true
-          },
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Icon(
-            imageVector = MurmurIcons.Bell,
-            contentDescription = null,
-            tint = if (note.reminderLabel != null) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = note.reminderLabel ?: "Add reminder",
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (note.reminderLabel != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-          )
-          if (note.reminderLabel != null) {
-            Text(
-              text = "Change",
-              style = MaterialTheme.typography.labelMedium,
-              color = Mint,
-            )
-          }
-        }
-      }
-
-      HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-      // Body: Edit mode vs Interactive Checklist + Audio-linked word mode
-      if (isEditingBody) {
-        BasicTextField(
-          value = draftBody,
-          onValueChange = { draftBody = it },
-          textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onBackground),
-          cursorBrush = SolidColor(Mint),
+        // Bottom Floating Bar (Keyboard Formatting Toolbar OR Floating Liquid Glass Audio Player)
+        Column(
           modifier = Modifier
+            .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(280.dp),
-        )
-      } else {
-        NoteInteractiveBody(
-          note = note,
-          activeAudioPosMs = if (playback.playingNoteId == note.id && playback.isPlaying) playback.positionMs else -1L,
-          onToggleChecklistLine = { lineIdx ->
-            scope.launch { container.noteRepository.toggleChecklistLine(note.id, lineIdx) }
-          },
-          onWordTap = { wordTs ->
-            val path = note.audioFilePath ?: return@NoteInteractiveBody
-            container.audioPlayer.playFromWord(note.id, path, wordTs.startMs)
-          },
-          onStartEdit = {
-            draftBody = note.displayContent
-            isEditingBody = true
-          },
-        )
-      }
-
-      // Accepted & Suggested Tags
-      if (note.tags.isNotEmpty() || note.suggestedTags.isNotEmpty()) {
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+            .imePadding()
+            .navigationBarsPadding(),
         ) {
-          note.tags.forEach { tag ->
-            FilterChip(
-              selected = true,
-              onClick = {
-                scope.launch { container.noteRepository.saveNote(note.copy(tags = note.tags - tag)) }
-              },
-              label = { Text("#$tag") },
-            )
+          AnimatedVisibility(
+            visible = isEditingBody,
+            enter = slideInVertically(IosMotion.gate(reduceMotion, IosMotion.sheet())) { it } +
+              fadeIn(IosMotion.gate(reduceMotion, IosMotion.fade())),
+            exit = slideOutVertically(IosMotion.gate(reduceMotion, IosMotion.sheet())) { it } +
+              fadeOut(IosMotion.gate(reduceMotion, IosMotion.fade())),
+          ) {
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+              blurRadius = 20.dp,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                  TextButton(onClick = {
+                    draftBody += "**bold**"
+                    commitBodyEdit(draftBody)
+                  }) {
+                    Text("B", fontWeight = FontWeight.Bold)
+                  }
+                  IconButton(onClick = {
+                    val prefix = if (draftBody.isEmpty() || draftBody.endsWith("\n")) "- " else "\n- "
+                    draftBody += prefix
+                    commitBodyEdit(draftBody)
+                  }) {
+                    Icon(MurmurIcons.BulletList, contentDescription = "Bullet")
+                  }
+                  IconButton(onClick = {
+                    val prefix = if (draftBody.isEmpty() || draftBody.endsWith("\n")) "- [ ] " else "\n- [ ] "
+                    draftBody += prefix
+                    commitBodyEdit(draftBody)
+                  }) {
+                    Icon(MurmurIcons.CheckboxIcon, contentDescription = "Checkbox")
+                  }
+                }
+                TextButton(onClick = {
+                  commitBodyEdit(draftBody)
+                  isEditingBody = false
+                }) {
+                  Text("Done", color = Mint)
+                }
+              }
+            }
           }
-          note.suggestedTags.forEach { tag ->
-            AssistChip(
-              onClick = {
-                scope.launch { container.noteRepository.acceptSuggestedTag(note.id, tag) }
-              },
-              label = { Text("+ #$tag") },
-              trailingIcon = {
-                Icon(
-                  imageVector = MurmurIcons.Close,
-                  contentDescription = "Ignore tag",
+
+          if (note.hasAudio && note.audioFilePath != null) {
+            val isThisPlaying = playback.playingNoteId == note.id && playback.isPlaying
+            val posMs = if (playback.playingNoteId == note.id) playback.positionMs else 0L
+            val durMs = if (playback.playingNoteId == note.id && playback.durationMs > 0L) playback.durationMs else note.audioDurationMs.coerceAtLeast(1L)
+
+            LiquidGlassSurface(
+              shape = RoundedCornerShape(999.dp),
+              blurRadius = 22.dp,
+              enableLensRefraction = true,
+              accentTint = Mint,
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                LiquidGlassSurface(
+                  shape = CircleShape,
+                  tintColor = Mint.copy(alpha = 0.22f),
+                  accentTint = Mint,
+                  enableBackdropBlur = false,
                   modifier = Modifier
-                    .size(14.dp)
-                    .clickable {
-                      scope.launch { container.noteRepository.dismissSuggestedTag(note.id, tag) }
-                    },
+                    .size(40.dp)
+                    .iosPressBounce(),
+                ) {
+                  IconButton(
+                    onClick = { container.audioPlayer.playOrToggle(note.id, note.audioFilePath) },
+                    modifier = Modifier.size(40.dp),
+                  ) {
+                    Icon(
+                      imageVector = if (isThisPlaying) MurmurIcons.Pause else MurmurIcons.Play,
+                      contentDescription = if (isThisPlaying) "Pause audio" else "Play audio",
+                      tint = Mint,
+                    )
+                  }
+                }
+
+                Slider(
+                  value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                  onValueChange = { fraction ->
+                    container.audioPlayer.seekTo((fraction * durMs).toLong())
+                  },
+                  modifier = Modifier.weight(1f),
                 )
-              },
-            )
+
+                Text(
+                  text = "${formatElapsed(posMs)} / ${formatElapsed(durMs)}",
+                  style = TabularTimerStyle,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.padding(end = 4.dp),
+                )
+              }
+            }
           }
         }
       }
-
-      Spacer(Modifier.height(80.dp))
     }
   }
 
@@ -535,6 +596,73 @@ fun NoteDetailScreen(
   }
 }
 
+@Composable
+private fun LiquidCleanRawToggle(
+  isClean: Boolean,
+  onSelect: (Boolean) -> Unit,
+) {
+  val reduceMotion = rememberReducedMotion()
+  val isDark = MaterialTheme.colorScheme.background.luminance() < 0.35f
+
+  LiquidGlassSurface(
+    shape = RoundedCornerShape(999.dp),
+    blurRadius = 20.dp,
+    enableLensRefraction = true,
+    modifier = Modifier
+      .width(128.dp)
+      .height(40.dp),
+  ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+      val halfW = maxWidth / 2
+      val puckOffset by animateDpAsState(
+        targetValue = if (isClean) 0.dp else halfW,
+        animationSpec = IosMotion.gate(reduceMotion, IosMotion.select()),
+        label = "clean_raw_puck",
+      )
+
+      Box(
+        modifier = Modifier
+          .offset(x = puckOffset)
+          .width(halfW)
+          .fillMaxHeight()
+          .clip(RoundedCornerShape(999.dp))
+          .background(if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.85f)),
+      )
+
+      Row(modifier = Modifier.fillMaxSize()) {
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable { onSelect(true) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = "Clean",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (isClean) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (isClean) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Box(
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable { onSelect(false) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = "Raw",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (!isClean) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (!isClean) Mint else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+  }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NoteInteractiveBody(
@@ -554,19 +682,17 @@ private fun NoteInteractiveBody(
       val trimmed = rawLine.trimStart()
       when {
         trimmed.startsWith("- [x] ", ignoreCase = true) || trimmed.equals("- [x]", ignoreCase = true) -> {
-          val label = trimmed.drop(5).trim()
           ChecklistRow(
             checked = true,
-            text = label,
+            text = trimmed.drop(5).trim(),
             onToggle = { onToggleChecklistLine(idx) },
             onEdit = onStartEdit,
           )
         }
         trimmed.startsWith("- [ ] ") || trimmed == "- [ ]" -> {
-          val label = trimmed.drop(5).trim()
           ChecklistRow(
             checked = false,
-            text = label,
+            text = trimmed.drop(5).trim(),
             onToggle = { onToggleChecklistLine(idx) },
             onEdit = onStartEdit,
           )
@@ -586,20 +712,21 @@ private fun NoteInteractiveBody(
           }
         }
         note.hasAudio && note.wordTimestamps.isNotEmpty() && !note.isCleanViewPreferred -> {
-          // Audio-linked tappable words in Raw view (or when word timestamps align)
           FlowRow(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             note.wordTimestamps.forEach { wts ->
               val isActive = activeAudioPosMs in wts.startMs..wts.endMs
+              val bg by animateColorAsState(if (isActive) MintSoft else Color.Transparent, IosMotion.fade(), label = "wbg")
+              val fg by animateColorAsState(if (isActive) Mint else MaterialTheme.colorScheme.onBackground, IosMotion.fade(), label = "wfg")
               Text(
                 text = wts.word,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (isActive) Mint else MaterialTheme.colorScheme.onBackground,
+                color = fg,
                 modifier = Modifier
                   .clip(RoundedCornerShape(6.dp))
-                  .background(if (isActive) MintSoft else Color.Transparent)
+                  .background(bg)
                   .clickable { onWordTap(wts) }
                   .padding(horizontal = 3.dp, vertical = 1.dp),
               )
@@ -607,7 +734,6 @@ private fun NoteInteractiveBody(
           }
         }
         else -> {
-          // In Clean view with audio, also allow tapping any matching word to jump audio!
           if (note.hasAudio && note.wordTimestamps.isNotEmpty() && rawLine.isNotBlank()) {
             val words = rawLine.replace("**", "").split(Regex("""\s+""")).filter { it.isNotBlank() }
             FlowRow(
@@ -620,13 +746,15 @@ private fun NoteInteractiveBody(
                   it.word.trim(',', '.', '!', '?', ':', ';').lowercase(Locale.ROOT) == cleanToken
                 }
                 val isActive = match != null && activeAudioPosMs in match.startMs..match.endMs
+                val bg by animateColorAsState(if (isActive) MintSoft else Color.Transparent, IosMotion.fade(), label = "cwbg")
+                val fg by animateColorAsState(if (isActive) Mint else MaterialTheme.colorScheme.onBackground, IosMotion.fade(), label = "cwfg")
                 Text(
                   text = word,
                   style = MaterialTheme.typography.bodyLarge,
-                  color = if (isActive) Mint else MaterialTheme.colorScheme.onBackground,
+                  color = fg,
                   modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (isActive) MintSoft else Color.Transparent)
+                    .background(bg)
                     .clickable {
                       if (match != null) onWordTap(match) else onStartEdit()
                     }
@@ -711,9 +839,7 @@ private fun FormattedText(
           append(text.substring(idx))
           break
         }
-        if (startBold > idx) {
-          append(text.substring(idx, startBold))
-        }
+        if (startBold > idx) append(text.substring(idx, startBold))
         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
           append(text.substring(startBold + 2, endBold))
         }
@@ -768,12 +894,13 @@ private fun ReminderPickerSheet(
       Text("Set reminder", style = MaterialTheme.typography.titleMedium)
 
       quickOptions.forEach { (label, zdt) ->
-        Surface(
+        LiquidGlassSurface(
+          shape = RoundedCornerShape(14.dp),
+          enableBackdropBlur = false,
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .iosPressBounce()
             .clickable { onPick(zdt.toInstant().toEpochMilli(), label) },
-          color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
           Text(
             text = label,
@@ -789,7 +916,7 @@ private fun ReminderPickerSheet(
         placeholder = { Text("Or type e.g. \"Monday at 10 am\" or \"in 2 hours\"") },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
       )
 
       Row(
@@ -812,6 +939,7 @@ private fun ReminderPickerSheet(
           enabled = parsed != null,
           colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Color(0xFF14141A)),
           shape = RoundedCornerShape(999.dp),
+          modifier = Modifier.iosPressBounce(),
         ) {
           Text(parsed?.second ?: "Apply")
         }
@@ -819,3 +947,9 @@ private fun ReminderPickerSheet(
     }
   }
 }
+
+private fun slideInVertically(spec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>, initialOffsetY: (Int) -> Int) =
+  androidx.compose.animation.slideInVertically(animationSpec = spec, initialOffsetY = initialOffsetY)
+
+private fun slideOutVertically(spec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>, targetOffsetY: (Int) -> Int) =
+  androidx.compose.animation.slideOutVertically(animationSpec = spec, targetOffsetY = targetOffsetY)
